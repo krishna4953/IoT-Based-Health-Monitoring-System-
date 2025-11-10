@@ -1,0 +1,133 @@
+#include <WiFi.h>
+#include <Wire.h>
+#include "MAX30105.h"     // Library for MAX30102 sensor (SparkFun)
+#include "heartRate.h"    // Beat detection functions
+#include <WebServer.h>
+
+// ----- WiFi Configuration (for Web Server) -----
+#define WIFI_SSID         "A"
+#define WIFI_PASSWORD     "1111111111"
+
+// ----- MAX30102 Sensor Object -----
+MAX30105 particleSensor;
+
+// ----- Web Server on ESP32 -----
+WebServer server(80);
+
+// ----- Temperature Sensor Configuration -----
+#define TEMP_SENSOR_PIN 34  // Analog input pin connected to LM358 output
+
+// ----- Global Variables for Sensor Readings -----
+volatile int bpm = 0;
+volatile float spo2 = 0.0;
+volatile float temperature = 0.0;
+
+// For BPM calculation
+unsigned long lastBeatTime = 0;
+
+//////////////////////////////
+// WiFi & Web Server Setup  //
+//////////////////////////////
+
+void connectWiFi() {
+  Serial.print("Connecting to WiFi");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  while (WiFi.status() != WL_CONNECTED) {
+    Serial.print(".");
+    delay(500);
+  }
+  Serial.println();
+  Serial.print("Connected with IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+void handleRoot() {
+  String html = "<html><head><title>ESP32 Health Monitor</title></head><body>";
+  html += "<h1>Health Monitor Readings</h1>";
+  html += "<p>BPM: " + String(bpm) + "</p>";
+  html += "<p>SpO2: " + String(spo2) + " %</p>";
+  html += "<p>Temperature: " + String(temperature) + " °C</p>";
+  html += "</body></html>";
+  server.send(200, "text/html", html);
+}
+
+//////////////////////////////
+// Sensor Readings Function //
+//////////////////////////////
+
+void readSensors() {
+  // --- Read MAX30102 Sensor for Heart Rate & SpO₂ ---
+  long irValue = particleSensor.getIR();
+  Serial.print("IR Value: ");
+  Serial.println(irValue);
+  
+  if (irValue > 50000) {
+    if (checkForBeat(irValue)) {
+      unsigned long currentTime = millis();
+      if (lastBeatTime != 0) {
+        unsigned long beatInterval = currentTime - lastBeatTime;
+        if (beatInterval > 300 && beatInterval < 2000) {
+          bpm = 60000 / beatInterval;
+        }
+      }
+      lastBeatTime = currentTime;
+      spo2 = 98.0;  // Placeholder
+    }
+  } else {
+    bpm = 0;
+    spo2 = 0;
+  }
+
+  // --- Read Temperature from LM358 (Analog Sensor like LM35) ---
+  int analogValue = analogRead(TEMP_SENSOR_PIN);
+  float voltage = analogValue * (3.3 / 4095.0); // Convert ADC to voltage
+  temperature = voltage * 100.0;                // Assuming 10mV per °C
+}
+
+//////////////////////////////
+//        Setup             //
+//////////////////////////////
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  Wire.begin(21, 22);  // SDA = 21, SCL = 22
+
+  connectWiFi();
+
+  // Initialize MAX30102
+  if (!particleSensor.begin(Wire, I2C_SPEED_FAST)) {
+    Serial.println("MAX30102 sensor not found. Check wiring.");
+    while (1);
+  }
+  particleSensor.setup();
+  Serial.println("MAX30102 sensor initialized.");
+
+  // Set up web server
+  server.on("/", handleRoot);
+  server.begin();
+  Serial.println("Web server started.");
+
+  // Set analog read resolution for ESP32
+  analogReadResolution(12); // 12-bit ADC (0-4095)
+}
+
+//////////////////////////////
+//         Loop             //
+//////////////////////////////
+
+void loop() {
+  server.handleClient();
+  readSensors();
+
+  Serial.print("BPM: ");
+  Serial.print(bpm);
+  Serial.print(" | SpO2: ");
+  Serial.print(spo2);
+  Serial.print(" | Temp: ");
+  Serial.print(temperature);
+  Serial.println(" C");
+
+  delay(10);
+}
